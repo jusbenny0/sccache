@@ -1027,7 +1027,13 @@ fn process_preprocessor_line(
         }
     } else {
         let unescaped = unescape_line_marker_path(include_path);
-        let path_buf = decode_path(&unescaped)?;
+        let path_buf = match decode_path(&unescaped) {
+            Ok(path) => path,
+            Err(e) => {
+                debug!("Failed to decode include path: {e}");
+                return Ok(ControlFlow::Break((start, hash_start, false)));
+            }
+        };
         let normalized = normalize_path(&path_buf);
         if normalized == path_buf && matches!(unescaped, Cow::Borrowed(_)) {
             // `None` is a marker that unescaping and normalization changed nothing
@@ -2388,6 +2394,25 @@ int value;
             fs_impl,
         )
         .unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_undecodable_line_marker_disables_preprocessor_cache() {
+        // A multibyte OEM code page can reject a byte that the marker
+        // represented in ASCII. Some OEM code pages accept every byte.
+        let Some(byte) = (0x80..=0xff).find(|&byte| decode_path(&[byte]).is_err()) else {
+            eprintln!("OEM code page accepts every single byte; skipping");
+            return;
+        };
+        let marker = format!("# 1 \"\\{byte:03o}\" 1\nint value;\n");
+        let mut includes = HashMap::new();
+        assert!(!process_with_fs(
+            marker.as_bytes(),
+            &mut includes,
+            fs_with_files(&[]),
+        ));
+        assert!(includes.is_empty());
     }
 
     #[test]
