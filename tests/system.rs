@@ -2688,6 +2688,7 @@ fn restart_local_daemon_with(dir: &Path, cfg: &sccache::config::FileConfig) {
     );
 }
 
+// The line marker fix does not handle accented names on Windows.
 #[cfg(unix)]
 #[cfg_attr(not(target_os = "macos"), test_case("gcc"))]
 #[test_case("clang")]

@@ -874,6 +874,7 @@ fn process_preprocessed_file(
                 total_len,
                 &mut normalized_include_paths,
                 &fs_impl,
+                decode_path,
             )? {
                 ControlFlow::Continue((s, h)) => {
                     start = s;
@@ -947,6 +948,7 @@ fn process_preprocessor_line(
     total_len: usize,
     normalized_include_paths: &mut HashMap<Vec<u8>, Option<Vec<u8>>>,
     fs_impl: &impl PreprocessorFSAbstraction,
+    decode_marker_path: impl FnOnce(&[u8]) -> io::Result<PathBuf>,
 ) -> Result<PreprocessedLineAction> {
     let mut slice = &bytes[start..];
     // Workarounds for preprocessor linemarker bugs in GCC version 6.
@@ -1027,7 +1029,7 @@ fn process_preprocessor_line(
         }
     } else {
         let unescaped = unescape_line_marker_path(include_path);
-        let path_buf = match decode_path(&unescaped) {
+        let path_buf = match decode_marker_path(&unescaped) {
             Ok(path) => path,
             Err(e) => {
                 debug!("Failed to decode include path: {e}");
@@ -2396,25 +2398,6 @@ int value;
         .unwrap()
     }
 
-    #[cfg(windows)]
-    #[test]
-    fn test_undecodable_line_marker_disables_preprocessor_cache() {
-        // A multibyte OEM code page can reject a byte that the marker
-        // represented in ASCII. Some OEM code pages accept every byte.
-        let Some(byte) = (0x80..=0xff).find(|&byte| decode_path(&[byte]).is_err()) else {
-            eprintln!("OEM code page accepts every single byte; skipping");
-            return;
-        };
-        let marker = format!("# 1 \"\\{byte:03o}\" 1\nint value;\n");
-        let mut includes = HashMap::new();
-        assert!(!process_with_fs(
-            marker.as_bytes(),
-            &mut includes,
-            fs_with_files(&[]),
-        ));
-        assert!(includes.is_empty());
-    }
-
     #[test]
     fn test_unescape_line_marker_path() {
         let check = |input: &[u8], expected: &[u8]| {
@@ -2685,8 +2668,48 @@ int bar;
             total_len,
             &mut HashMap::new(),
             fs_impl,
+            decode_path,
         )
         .unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_undecodable_line_marker_disables_preprocessor_cache() {
+        use std::os::windows::ffi::OsStringExt;
+        use windows_sys::Win32::Foundation::ERROR_NO_UNICODE_TRANSLATION;
+        use windows_sys::Win32::Globalization::MB_ERR_INVALID_CHARS;
+
+        let mut marker = *b"# 1 \"\\201\" 1\n";
+        let len = marker.len();
+        let action = process_preprocessor_line(
+            Path::new("test.c"),
+            Path::new(""),
+            &mut HashMap::new(),
+            PreprocessorCacheModeConfig::activated(),
+            std::time::SystemTime::now(),
+            &mut marker,
+            0,
+            0,
+            &mut Digest::new(),
+            len,
+            &mut HashMap::new(),
+            &PanicFs,
+            |bytes| {
+                assert_eq!(bytes, b"\x81");
+                // CP936 rejects a lead byte without a trail byte.
+                crate::util::multi_byte_to_wide_char(936, MB_ERR_INVALID_CHARS, bytes)
+                    .map(|wide| OsString::from_wide(&wide).into())
+                    .inspect_err(|error| {
+                        assert_eq!(
+                            error.raw_os_error(),
+                            Some(ERROR_NO_UNICODE_TRANSLATION as i32)
+                        );
+                    })
+            },
+        )
+        .unwrap();
+        assert_eq!(action, ControlFlow::Break((9, 5, false)));
     }
 
     /// Test cases where we don't access the filesystem
