@@ -297,6 +297,16 @@ fn starts_comma_item_with_at(items: &[u8]) -> bool {
         .any(|item| item.starts_with(b"@"))
 }
 
+/// Whether an assembler option such as `-alh=foo.lst` asks for a listing.
+fn requests_listing(option: &[u8]) -> bool {
+    option.strip_prefix(b"-a").is_some_and(|kinds| {
+        kinds
+            .iter()
+            .take_while(|&&b| b != b'=')
+            .all(|b| b"cdghilmns".contains(b))
+    })
+}
+
 /// The path `p` names once symbolic links are followed. A link that dangles, because its
 /// target is not written yet, is followed too: its target is taken as it is written.
 fn resolve_path(p: &Path, depth: u32) -> PathBuf {
@@ -434,6 +444,23 @@ where
             Argument::WithValue(_, _, ArgDisposition::Concatenated(_))
             | Argument::Raw(_)
             | Argument::Flag(_, _) => {}
+        }
+
+        // A listing can quote the source, comments included, which the hash doesn't cover.
+        let listing = match arg {
+            Argument::UnknownFlag(ref flag) => {
+                let flag = flag.as_encoded_bytes();
+                flag.strip_prefix(b"-Wa,")
+                    .or_else(|| flag.strip_prefix(b"--for-assembler="))
+                    .is_some_and(|items| items.split(|&b| b == b',').any(requests_listing))
+            }
+            Argument::WithValue("-Xassembler", PassThrough(ref option), _) => {
+                requests_listing(option.as_encoded_bytes())
+            }
+            _ => false,
+        };
+        if listing {
+            cannot_cache!("assembler listing");
         }
 
         match arg.get_data() {
@@ -3033,6 +3060,37 @@ mod test {
     }
 
     #[test]
+    fn test_parse_arguments_assembler_listing() {
+        for parse in [parse_arguments_, parse_arguments_clang] {
+            for args in [
+                &["-Wa,-a"][..],
+                &["-Wa,-alh=foo.lst"],
+                &["-Wa,--noexecstack,-a,-ad,-alms=foo.lst"],
+                &["--for-assembler=-alh"],
+                &["-Xassembler", "-alh=foo,bar.lst"],
+            ] {
+                let args = [&["-c", "foo.c", "-o", "foo.o"], args].concat();
+                assert_eq!(
+                    CompilerArguments::CannotCache("assembler listing", None),
+                    parse(args.iter().map(|s| s.to_string()).collect(), false),
+                    "{args:?}"
+                );
+            }
+            // `-a64` picks the ABI on PowerPC.
+            for args in [&["-Wa,-a64"][..], &["-Xassembler", "--noexecstack"]] {
+                let args = [&["-c", "foo.c", "-o", "foo.o"], args].concat();
+                assert!(
+                    matches!(
+                        parse(args.iter().map(|s| s.to_string()).collect(), false),
+                        CompilerArguments::Ok(_)
+                    ),
+                    "{args:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn test_parse_arguments_response_file_for_subtools() {
         for arg in [
             "-Wa,@asflags",
@@ -3052,7 +3110,7 @@ mod test {
                 "{arg}"
             );
         }
-        for arg in ["-Wa,--noexecstack", "-Wa,-alh=foo@bar.lst", "-Wp,-DFOO=@"] {
+        for arg in ["-Wa,--noexecstack", "-Wa,-Ifoo@bar", "-Wp,-DFOO=@"] {
             assert!(
                 matches!(
                     parse_arguments_(stringvec!["-c", "foo.c", arg, "-o", "foo.o"], false),
