@@ -297,6 +297,15 @@ fn starts_comma_item_with_at(items: &[u8]) -> bool {
         .any(|item| item.starts_with(b"@"))
 }
 
+/// The file an assembler option such as `-alh=foo.lst` writes the listing to.
+fn listing_file(option: &str) -> Option<PathBuf> {
+    let (kinds, file) = option.strip_prefix("-a")?.split_once('=')?;
+    kinds
+        .chars()
+        .all(|c| "cdghilmns".contains(c))
+        .then(|| PathBuf::from(file))
+}
+
 /// The path `p` names once symbolic links are followed. A link that dangles, because its
 /// target is not written yet, is followed too: its target is taken as it is written.
 fn resolve_path(p: &Path, depth: u32) -> PathBuf {
@@ -383,6 +392,7 @@ where
     let mut color_mode = ColorMode::Auto;
     let mut seen_arch = None;
     let mut serialize_diagnostics = None;
+    let mut listing = None;
     let mut thinlto_index = false;
     let dont_cache_multiarch = env::var("SCCACHE_CACHE_MULTIARCH").is_err();
 
@@ -434,6 +444,18 @@ where
             Argument::WithValue(_, _, ArgDisposition::Concatenated(_))
             | Argument::Raw(_)
             | Argument::Flag(_, _) => {}
+        }
+
+        // The assembler writes a single listing, to the last file it is given.
+        let assembler_options = match arg {
+            Argument::UnknownFlag(ref flag) => {
+                flag.to_str().and_then(|flag| flag.strip_prefix("-Wa,"))
+            }
+            Argument::WithValue("-Xassembler", PassThrough(ref option), _) => option.to_str(),
+            _ => None,
+        };
+        if let Some(options) = assembler_options {
+            listing = options.rsplit(',').find_map(listing_file).or(listing);
         }
 
         match arg.get_data() {
@@ -841,6 +863,17 @@ where
             ArtifactDescriptor {
                 path: path.clone(),
                 optional: false,
+            },
+        );
+    }
+
+    if let Some(path) = listing {
+        outputs.insert(
+            "lst",
+            ArtifactDescriptor {
+                path,
+                // A precompiled header never gets to the assembler.
+                optional: true,
             },
         );
     }
@@ -3061,6 +3094,37 @@ mod test {
                 "{arg}"
             );
         }
+    }
+
+    #[test]
+    fn test_parse_arguments_assembler_listing() {
+        let listing = |args: &[&str]| {
+            let mut arguments = stringvec!["-c", "foo.c", "-o", "foo.o"];
+            arguments.extend(args.iter().map(|arg| arg.to_string()));
+            let parse = |parsed| match parsed {
+                CompilerArguments::Ok(ParsedArguments { mut outputs, .. }) => outputs
+                    .remove("lst")
+                    .map(|lst| (lst.path.to_str().unwrap().to_string(), lst.optional)),
+                o => panic!("Got unexpected parse result: {:?}", o),
+            };
+            let gcc = parse(parse_arguments_(arguments.clone(), false));
+            assert_eq!(gcc, parse(parse_arguments_clang(arguments, false)));
+            gcc
+        };
+        let file = |path: &str| Some((path.to_string(), true));
+
+        assert_eq!(file("foo.lst"), listing(&["-Wa,-a=foo.lst"]));
+        assert_eq!(file("foo.lst"), listing(&["-Wa,-a,-ad,-alms=foo.lst"]));
+        assert_eq!(file("foo.lst"), listing(&["-Xassembler", "-alh=foo.lst"]));
+        assert_eq!(file("b.lst"), listing(&["-Wa,-alh=a.lst,-ad=b.lst"]));
+        assert_eq!(
+            file("b.lst"),
+            listing(&["-Wa,-alh=a.lst", "-Wa,-ad=b.lst", "-Wa,-an"])
+        );
+        // Without a file the listing goes to stdout.
+        assert_eq!(None, listing(&["-Wa,-alh"]));
+        assert_eq!(None, listing(&["-Wa,--defsym,abc=1"]));
+        assert_eq!(None, listing(&["-Wa,-arch=foo"]));
     }
 
     #[test]

@@ -633,6 +633,42 @@ fn test_gcc_clang_depfile(compiler: Compiler, tempdir: &Path) {
     assert_ne!(first, second);
 }
 
+/// The assembler listing comes back with the object on a cache hit.
+#[cfg(target_os = "linux")]
+fn test_gcc_clang_assembler_listing(compiler: Compiler, tempdir: &Path) {
+    println!("test_gcc_clang_assembler_listing: {}", compiler.name);
+    copy_to_tempdir(&[INPUT], tempdir);
+    zero_stats();
+
+    let listing = tempdir.join("test.lst");
+    let compile = || {
+        let mut cmd = compiler.compile(tempdir, INPUT, OUTPUT);
+        cmd.arg("-Wa,-a,-ad,-alms=test.lst");
+        if compiler.name == "clang" {
+            // Listings need the GNU assembler.
+            cmd.arg("-fno-integrated-as");
+        }
+        cmd.assert().success();
+        fs::read(&listing).unwrap()
+    };
+    let expected = compile();
+    fs::remove_file(&listing).unwrap();
+    assert_eq!(expected, compile());
+    get_stats(|info| {
+        assert_eq!(1, info.stats.cache_hits.all());
+        assert_eq!(1, info.stats.cache_misses.all());
+    });
+
+    // A precompiled header has no listing.
+    fs::remove_file(&listing).unwrap();
+    compiler
+        .compile(tempdir, INPUT, "test.h.gch")
+        .args(["-x", "c-header", "-Wa,-alh=test.lst"])
+        .assert()
+        .success();
+    assert!(!listing.exists());
+}
+
 fn run_sccache_command_tests(compiler: Compiler, tempdir: &Path, preprocessor_cache_mode: bool) {
     if compiler.name != "clang++" {
         test_basic_compile(compiler.clone(), tempdir);
@@ -659,6 +695,8 @@ fn run_sccache_command_tests(compiler: Compiler, tempdir: &Path, preprocessor_ca
         test_gcc_clang_no_warnings_from_macro_expansion(compiler.clone(), tempdir);
         test_split_dwarf_object_generate_output_dir_changes(compiler.clone(), tempdir);
         test_gcc_clang_depfile(compiler.clone(), tempdir);
+        #[cfg(target_os = "linux")]
+        test_gcc_clang_assembler_listing(compiler.clone(), tempdir);
     }
     if compiler.name == "clang++" {
         test_clang_multicall(compiler.clone(), tempdir);
