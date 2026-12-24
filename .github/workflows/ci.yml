@@ -13,8 +13,8 @@ jobs:
         os: [ubuntu-24.04, macos-15, windows-2022]
         ref:
           - 47ca6295
-          - edbf29b775bfd70295dd5e7b6c2ae250c7809ec4
-          - 33207b9c0884230671c03f63b9136abe9749c132
+          - de1c9ee4502ff20e21d96e0900709673e3fe1509
+          - 8665fde97480c18cca09be23637335809bc03909
     steps:
       - if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
