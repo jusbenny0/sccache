@@ -633,6 +633,41 @@ fn test_gcc_clang_depfile(compiler: Compiler, tempdir: &Path) {
     assert_ne!(first, second);
 }
 
+/// Every `-MT` and `-MQ` adds a target to the rule in the dependency file.
+fn test_gcc_clang_multiple_depfile_targets(compiler: Compiler, tempdir: &Path) {
+    println!("test_gcc_clang_multiple_depfile_targets: {}", compiler.name);
+    copy_to_tempdir(&[INPUT], tempdir);
+
+    let depfile = tempdir.join("targets.d");
+    let args = [
+        // Keeps this apart from entries stored by the other tests.
+        "-DMULTIPLE_DEPFILE_TARGETS",
+        "-MD",
+        "-MF",
+        "targets.d",
+        "-MTone.o",
+        "-MQtwo $",
+        "-MT",
+        "three.o",
+    ];
+    Command::new(&compiler.exe)
+        .args(["-c", INPUT, "-o", OUTPUT])
+        .args(args)
+        .current_dir(tempdir)
+        .envs(compiler.env_vars.clone())
+        .assert()
+        .success();
+    let expected = fs::read_to_string(&depfile).unwrap();
+    fs::remove_file(&depfile).unwrap();
+
+    compiler
+        .compile(tempdir, INPUT, OUTPUT)
+        .args(args)
+        .assert()
+        .success();
+    assert_eq!(expected, fs::read_to_string(&depfile).unwrap());
+}
+
 fn run_sccache_command_tests(compiler: Compiler, tempdir: &Path, preprocessor_cache_mode: bool) {
     if compiler.name != "clang++" {
         test_basic_compile(compiler.clone(), tempdir);
@@ -659,6 +694,7 @@ fn run_sccache_command_tests(compiler: Compiler, tempdir: &Path, preprocessor_ca
         test_gcc_clang_no_warnings_from_macro_expansion(compiler.clone(), tempdir);
         test_split_dwarf_object_generate_output_dir_changes(compiler.clone(), tempdir);
         test_gcc_clang_depfile(compiler.clone(), tempdir);
+        test_gcc_clang_multiple_depfile_targets(compiler.clone(), tempdir);
     }
     if compiler.name == "clang++" {
         test_clang_multicall(compiler.clone(), tempdir);

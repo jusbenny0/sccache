@@ -221,8 +221,8 @@ counted_array!(pub static ARGS: [ArgInfo<ArgData>; _] = [
     flag!("-MM", TooHardFlag),
     flag!("-MMD", NeedDepTarget),
     flag!("-MP", NeedDepTarget),
-    take_arg!("-MQ", OsString, Separated, DepTarget),
-    take_arg!("-MT", OsString, Separated, DepTarget),
+    take_arg!("-MQ", OsString, CanBeSeparated, DepTarget),
+    take_arg!("-MT", OsString, CanBeSeparated, DepTarget),
     flag!("-P", TooHardFlag),
     take_arg!("-U", OsString, CanBeSeparated, PassThrough),
     take_arg!("-V", OsString, Separated, PassThrough),
@@ -350,8 +350,7 @@ where
     let mut module_only_flag = false;
     let mut input_arg = None;
     let mut double_dash_input = false;
-    let mut dep_target = None;
-    let mut dep_flag = OsString::from("-MT");
+    let mut dep_targets: Vec<OsString> = vec![];
     let mut common_args = vec![];
     let mut arch_args = vec![];
     let mut unhashed_args = vec![];
@@ -490,8 +489,13 @@ where
                 }
             }
             Some(DepTarget(s)) => {
-                dep_flag = OsString::from(arg.flag_str().expect("Dep target flag expected"));
-                dep_target = Some(s.clone());
+                // Each option adds a target to the rule. The nvcc dependency command drops
+                // repeated arguments, so only the last target is passed on there.
+                if kind == CCompilerKind::Nvcc {
+                    dep_targets.clear();
+                }
+                dep_targets.push(arg.flag_str().expect("Dep target flag expected").into());
+                dep_targets.push(s.clone());
             }
             Some(DepArgumentPath(path)) => {
                 need_explicit_dep_argument_path = DepArgumentRequirePath::Provided;
@@ -816,8 +820,11 @@ where
     // If the language doesn't need preprocessing, it doesn't generate a dependency file. See issue #2664
     if language.needs_c_preprocessing() {
         if need_explicit_dep_target {
-            dependency_args.push(dep_flag);
-            dependency_args.push(dep_target.unwrap_or_else(|| output.clone().into_os_string()));
+            if dep_targets.is_empty() {
+                dep_targets.push("-MT".into());
+                dep_targets.push(output.clone().into_os_string());
+            }
+            dependency_args.append(&mut dep_targets);
         }
         if let DepArgumentRequirePath::Missing = need_explicit_dep_argument_path {
             dependency_args.push(OsString::from("-MF"));
@@ -2306,6 +2313,26 @@ mod test {
         assert!(preprocessor_args.is_empty());
         assert_eq!(ovec!["-fabc"], common_args);
         assert!(!msvc_show_includes);
+    }
+
+    #[test]
+    fn test_parse_arguments_multiple_dep_targets() {
+        let args = stringvec![
+            "-c", "foo.c", "-MD", "-MTone", "-MQtwo $", "-MT", "three", "-MF", "foo.o.d", "-o",
+            "foo.o"
+        ];
+        for parse in [parse_arguments_, parse_arguments_clang] {
+            let parsed_args = match parse(args.clone(), false) {
+                CompilerArguments::Ok(args) => args,
+                o => panic!("Got unexpected parse result: {:?}", o),
+            };
+            assert_eq!(
+                ovec![
+                    "-MD", "-MF", "foo.o.d", "-MT", "one", "-MQ", "two $", "-MT", "three"
+                ],
+                parsed_args.dependency_args
+            );
+        }
     }
 
     #[test]

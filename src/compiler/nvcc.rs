@@ -1999,6 +1999,17 @@ mod test {
     }
 
     #[test]
+    fn test_parse_arguments_multiple_dep_targets() {
+        let a = parses!(
+            "-c", "foo.cu", "-MD", "-MT", "one", "-MT", "two", "-MF", "foo.d", "-o", "foo.o"
+        );
+        assert_eq!(
+            ovec!["-MD", "-MF", "foo.d", "-MT", "two"],
+            a.dependency_args
+        );
+    }
+
+    #[test]
     fn test_parse_arguments_dependency_output() {
         let a = parses!("--dependency-output", "foo.o.d", "-c", "foo.cu");
         assert_eq!(Some("foo.cu"), a.input.to_str());
