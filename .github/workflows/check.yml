@@ -1,0 +1,44 @@
+name: check
+on: [push]
+permissions:
+  contents: read
+jobs:
+  test:
+    name: test ${{ matrix.ref }} ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2022]
+        ref:
+          - 47ca6295
+          - edbf29b775bfd70295dd5e7b6c2ae250c7809ec4
+          - 1af190de835f73a36fa473dba1005d7ad61a9cd6
+    steps:
+      - if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - shell: bash
+        run: git checkout ${{ matrix.ref }}
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          components: clippy
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc clang
+          gcc --version; clang --version
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+      - name: Tests
+        env:
+          CARGO_INCREMENTAL: "0"
+        run: cargo nextest run --locked --profile ci --no-fail-fast --lib --bins --tests
+      - name: Clippy
+        if: always() && runner.os == 'Linux'
+        run: cargo clippy --locked --all-targets -- -D warnings -A unknown-lints -A clippy::type_complexity -A clippy::new-without-default
