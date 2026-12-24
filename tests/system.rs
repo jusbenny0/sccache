@@ -633,6 +633,45 @@ fn test_gcc_clang_depfile(compiler: Compiler, tempdir: &Path) {
     assert_ne!(first, second);
 }
 
+/// The assembler listing quotes the source, so it has to follow an edit to a comment.
+#[cfg(target_os = "linux")]
+fn test_gcc_clang_assembler_listing(compiler: Compiler, tempdir: &Path) {
+    println!("test_gcc_clang_assembler_listing: {}", compiler.name);
+
+    let forms: &[&[&str]] = match compiler.name {
+        "gcc" => &[
+            &["-Wa,-alh=test.lst"],
+            &["--for-assembler", "-alh=test.lst"],
+        ],
+        // Listings need the GNU assembler.
+        "clang" => &[&["-fno-integrated-as", "-Wa,-alh=test.lst"]],
+        _ => &[&["-Wa,-alh=test.lst"]],
+    };
+    for form in forms {
+        zero_stats();
+        for comment in ["first", "second"] {
+            write_source(
+                tempdir,
+                "listing.c",
+                &format!("int f(void) {{ return 7; }} /* {comment} */\n"),
+            );
+            compiler
+                .compile(tempdir, "listing.c", OUTPUT)
+                .arg("-g")
+                .args(*form)
+                .assert()
+                .success();
+            let listing = fs::read_to_string(tempdir.join("test.lst")).unwrap();
+            assert!(listing.contains(comment), "{form:?}: {listing}");
+        }
+        get_stats(|info| {
+            assert_eq!(0, info.stats.cache_hits.all());
+            assert_eq!(0, info.stats.cache_misses.all());
+            assert_eq!(Some(&2), info.stats.not_cached.get("assembler listing"));
+        });
+    }
+}
+
 fn run_sccache_command_tests(compiler: Compiler, tempdir: &Path, preprocessor_cache_mode: bool) {
     if compiler.name != "clang++" {
         test_basic_compile(compiler.clone(), tempdir);
@@ -659,6 +698,8 @@ fn run_sccache_command_tests(compiler: Compiler, tempdir: &Path, preprocessor_ca
         test_gcc_clang_no_warnings_from_macro_expansion(compiler.clone(), tempdir);
         test_split_dwarf_object_generate_output_dir_changes(compiler.clone(), tempdir);
         test_gcc_clang_depfile(compiler.clone(), tempdir);
+        #[cfg(target_os = "linux")]
+        test_gcc_clang_assembler_listing(compiler.clone(), tempdir);
     }
     if compiler.name == "clang++" {
         test_clang_multicall(compiler.clone(), tempdir);
